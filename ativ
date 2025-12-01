@@ -1,0 +1,637 @@
+#!/usr/bin/env bash
+set -e
+
+ROOT="guias_medicas_laravel10_project"
+ZIPNAME="guias_medicas_laravel10_project.zip"
+
+# remove se existir
+rm -rf "$ROOT"
+mkdir -p "$ROOT"
+
+write_file() {
+  local path="$ROOT/$1"
+  mkdir -p "$(dirname "$path")"
+  cat > "$path"
+}
+
+# README & env.example
+cat > "$ROOT/README.md" <<'EOF'
+Guias Médicas - Projeto Laravel 10 (skeleton)
+
+Este pacote contém um esqueleto de projeto Laravel 10 com o sistema 'Guias Médicas' integrado. Não inclui vendor/.
+EOF
+
+cat > "$ROOT/.env.example" <<'EOF'
+APP_NAME=GuiasMedicas
+APP_ENV=local
+APP_KEY=
+APP_DEBUG=true
+APP_URL=http://localhost
+
+DB_CONNECTION=pgsql
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_DATABASE=guias_medicas
+DB_USERNAME=seu_usuario
+DB_PASSWORD=sua_senha
+
+FILESYSTEM_DRIVER=public
+EOF
+
+cat > "$ROOT/.gitignore" <<'EOF'
+/vendor
+/node_modules
+/.env
+/public/storage
+/storage/*.key
+EOF
+
+# minimal placeholders and app files
+mkdir -p "$ROOT/public" "$ROOT/bootstrap" "$ROOT/config" "$ROOT/app/Http/Controllers" "$ROOT/app/Http/Middleware" "$ROOT/app/Http/Requests" "$ROOT/app/Models" "$ROOT/routes" "$ROOT/database/migrations" "$ROOT/resources/views/layouts" "$ROOT/resources/views/partials" "$ROOT/resources/views/guias" "$ROOT/resources/views/auth"
+
+cat > "$ROOT/public/index.php" <<'EOF'
+<?php
+// Placeholder public/index.php
+echo 'Guias Medicas - placeholder public/index.php';
+EOF
+
+cat > "$ROOT/bootstrap/app.php" <<'EOF'
+<?php
+// Placeholder bootstrap file
+return null;
+EOF
+
+cat > "$ROOT/config/app.php" <<'EOF'
+<?php
+return ['name'=>'GuiasMedicas'];
+EOF
+
+cat > "$ROOT/app/Models/Guia.php" <<'EOF'
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Guia extends Model
+{
+    protected $fillable = [
+        'nome_paciente',
+        'numero_matricula',
+        'numero_guia',
+        'convenio',
+        'procedimento',
+        'medico_solicitante',
+        'data_criacao',
+        'data_validade',
+        'status',
+        'arquivo_path',
+    ];
+
+    public function getArquivoUrlAttribute()
+    {
+        return $this->arquivo_path ? asset('storage/' . $this->arquivo_path) : null;
+    }
+}
+EOF
+
+cat > "$ROOT/app/Http/Controllers/GuiaController.php" <<'EOF'
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\GuiaRequest;
+use App\Models\Guia;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class GuiaController extends Controller
+{
+    public function __construct()
+    {
+        $this->middleware('simple.auth')->except(['index','show']);
+    }
+
+    public function index(Request $request)
+    {
+        $query = Guia::query();
+        if ($request->filled('convenio')) {
+            $query->where('convenio', $request->convenio);
+            cookie()->queue('last_convenio', $request->convenio, 60*24*30);
+        }
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+            cookie()->queue('last_status', $request->status, 60*24*30);
+        }
+        $guias = $query->orderBy('created_at','desc')->paginate(10)->withQueryString();
+        $convenios = Guia::select('convenio')->distinct()->pluck('convenio');
+        return view('guias.index', compact('guias','convenios'));
+    }
+
+    public function create() { return view('guias.create'); }
+    public function store(GuiaRequest $request) {
+        $data = $request->validated();
+        if ($request->hasFile('arquivo')) {
+            $path = $request->file('arquivo')->store('guias','public');
+            $data['arquivo_path'] = $path;
+        }
+        Guia::create($data);
+        return redirect()->route('guias.index')->with('success','Guia criada com sucesso.');
+    }
+    public function show(Guia $guia) { return view('guias.show', compact('guia')); }
+    public function edit(Guia $guia) { return view('guias.edit', compact('guia')); }
+    public function update(GuiaRequest $request, Guia $guia) {
+        $data = $request->validated();
+        if ($request->hasFile('arquivo')) {
+            if ($guia->arquivo_path) { Storage::disk('public')->delete($guia->arquivo_path); }
+            $path = $request->file('arquivo')->store('guias','public');
+            $data['arquivo_path'] = $path;
+        }
+        $guia->update($data);
+        return redirect()->route('guias.index')->with('success','Guia atualizada.');
+    }
+    public function destroy(Guia $guia) {
+        if ($guia->arquivo_path) { Storage::disk('public')->delete($guia->arquivo_path); }
+        $guia->delete();
+        return redirect()->route('guias.index')->with('success','Guia excluída.');
+    }
+    public function print(Guia $guia) { return view('guias.print', compact('guia')); }
+}
+EOF
+
+cat > "$ROOT/app/Http/Controllers/AuthSimpleController.php" <<'EOF'
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+
+class AuthSimpleController extends Controller
+{
+    private $user = [
+        'email' => 'professor@unipam.edu.br',
+        'password' => 'senha123'
+    ];
+
+    public function showLogin() { return view('auth.login'); }
+
+    public function login(Request $request) {
+        $request->validate(['email'=>'required|email','password'=>'required']);
+        if ($request->email === $this->user['email'] && $request->password === $this->user['password']) {
+            session(['user_email' => $this->user['email']]);
+            return redirect()->intended(route('guias.index'))->with('success','Logado com sucesso.');
+        }
+        return back()->withErrors(['email'=>'Credenciais inválidas.'])->withInput();
+    }
+
+    public function logout(Request $request) {
+        $request->session()->forget('user_email');
+        return redirect()->route('guias.index')->with('success','Deslogado.');
+    }
+}
+EOF
+
+cat > "$ROOT/app/Http/Middleware/SimpleAuth.php" <<'EOF'
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+
+class SimpleAuth
+{
+    public function handle(Request $request, Closure $next)
+    {
+        if (!$request->session()->has('user_email')) {
+            return redirect()->route('login')->with('warning', 'Faça login para acessar esta área.');
+        }
+        return $next($request);
+    }
+}
+EOF
+
+cat > "$ROOT/app/Http/Requests/GuiaRequest.php" <<'EOF'
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class GuiaRequest extends FormRequest
+{
+    public function authorize() { return true; }
+
+    public function rules()
+    {
+        $maxValidityDays = 60;
+        return [
+            'nome_paciente' => 'required|string|max:255',
+            'numero_matricula' => 'nullable|string|max:50',
+            'numero_guia' => 'required|string|max:100|unique:guias,numero_guia,' . $this->route('guia'),
+            'convenio' => 'required|string|max:100',
+            'procedimento' => 'required|string|max:255',
+            'medico_solicitante' => 'required|string|max:255',
+            'data_criacao' => 'required|date',
+            'data_validade' => 'required|date|after_or_equal:data_criacao|before_or_equal:' . now()->addDays($maxValidityDays)->toDateString(),
+            'status' => 'required|in:aprovada,pendente,negada',
+            'arquivo' => 'nullable|file|mimes:jpg,jpeg,png|max:5120',
+        ];
+    }
+
+    public function messages()
+    {
+        return ['data_validade.before_or_equal' => 'A validade não pode exceder 60 dias a partir de hoje.'];
+    }
+}
+EOF
+
+cat > "$ROOT/routes/web.php" <<'EOF'
+<?php
+
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\GuiaController;
+use App\Http\Controllers\AuthSimpleController;
+
+Route::get('/', function () { return redirect()->route('guias.index'); });
+
+Route::get('/login', [AuthSimpleController::class, 'showLogin'])->name('login');
+Route::post('/login', [AuthSimpleController::class, 'login'])->name('login.post');
+Route::post('/logout', [AuthSimpleController::class, 'logout'])->name('logout');
+
+Route::get('/guias/print/{guia}', [GuiaController::class, 'print'])->name('guias.print');
+Route::resource('guias', GuiaController::class);
+EOF
+
+cat > "$ROOT/database/migrations/2025_11_01_000000_create_guias_table.php" <<'EOF'
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+class CreateGuiasTable extends Migration
+{
+    public function up()
+    {
+        Schema::create('guias', function (Blueprint $table) {
+            $table->id();
+            $table->string('nome_paciente');
+            $table->string('numero_matricula')->nullable();
+            $table->string('numero_guia')->unique();
+            $table->string('convenio');
+            $table->string('procedimento');
+            $table->string('medico_solicitante');
+            $table->date('data_criacao');
+            $table->date('data_validade');
+            $table->enum('status', ['aprovada','pendente','negada'])->default('pendente');
+            $table->string('arquivo_path')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    public function down()
+    {
+        Schema::dropIfExists('guias');
+    }
+}
+EOF
+
+# views (layouts and guias)
+cat > "$ROOT/resources/views/layouts/app.blade.php" <<'EOF'
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guias Médicas</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<nav class="navbar navbar-expand-lg navbar-dark bg-primary">
+  <div class="container">
+    <a class="navbar-brand" href="{{ route('guias.index') }}">Guias Médicas</a>
+    <div class="collapse navbar-collapse">
+      <ul class="navbar-nav ms-auto">
+        @if(session('user_email'))
+          <li class="nav-item"><form method="POST" action="{{ route('logout') }}">@csrf <button class="btn btn-sm btn-outline-light">Sair</button></form></li>
+        @else
+          <li class="nav-item"><a class="btn btn-sm btn-outline-light" href="{{ route('login') }}">Login</a></li>
+        @endif
+      </ul>
+    </div>
+  </div>
+</nav>
+
+<div class="container my-4">
+  @include('partials.alerts')
+  @yield('content')
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+EOF
+
+cat > "$ROOT/resources/views/partials/alerts.blade.php" <<'EOF'
+@if(session('success'))
+  <div class="alert alert-success">{{ session('success') }}</div>
+@endif
+@if(session('warning'))
+  <div class="alert alert-warning">{{ session('warning') }}</div>
+@endif
+@if($errors->any())
+  <div class="alert alert-danger">
+    <ul class="mb-0">@foreach($errors->all() as $e)<li>{{ $e }}</li>@endforeach</ul>
+  </div>
+@endif
+EOF
+
+cat > "$ROOT/resources/views/guias/index.blade.php" <<'EOF'
+@extends('layouts.app')
+@section('content')
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h3>Guias</h3>
+  @if(session('user_email'))<a href="{{ route('guias.create') }}" class="btn btn-success">Nova Guia</a>@endif
+</div>
+
+<form method="GET" class="row g-2 mb-3">
+  <div class="col-md-4">
+    <select name="convenio" class="form-select">
+      <option value="">Todos Convênios</option>
+      @foreach($convenios as $c)
+        <option value="{{ $c }}" {{ request('convenio') == $c ? 'selected' : '' }}>{{ $c }}</option>
+      @endforeach
+    </select>
+  </div>
+  <div class="col-md-3">
+    <select name="status" class="form-select">
+      <option value="">Todos Status</option>
+      <option value="aprovada" {{ request('status')=='aprovada' ? 'selected' : '' }}>Aprovada</option>
+      <option value="pendente" {{ request('status')=='pendente' ? 'selected' : '' }}>Pendente</option>
+      <option value="negada" {{ request('status')=='negada' ? 'selected' : '' }}>Negada</option>
+    </select>
+  </div>
+  <div class="col-md-5 d-flex">
+    <button class="btn btn-primary me-2">Filtrar</button>
+    <a href="{{ route('guias.index') }}" class="btn btn-outline-secondary">Limpar</a>
+  </div>
+</form>
+
+<table class="table table-striped">
+  <thead>
+    <tr>
+      <th>Num Guia</th><th>Paciente</th><th>Convênio</th><th>Procedimento</th><th>Validade</th><th>Status</th><th>Ações</th>
+    </tr>
+  </thead>
+  <tbody>
+    @forelse($guias as $g)
+    <tr>
+      <td>{{ $g->numero_guia }}</td>
+      <td>{{ $g->nome_paciente }}</td>
+      <td>{{ $g->convenio }}</td>
+      <td>{{ $g->procedimento }}</td>
+      <td>{{ \Carbon\Carbon::parse($g->data_validade)->format('d/m/Y') }}</td>
+      <td class="text-capitalize">{{ $g->status }}</td>
+      <td>
+        <a class="btn btn-sm btn-primary" href="{{ route('guias.show',$g) }}">Ver</a>
+        @if(session('user_email'))
+          <a class="btn btn-sm btn-warning" href="{{ route('guias.edit',$g) }}">Editar</a>
+          <form method="POST" action="{{ route('guias.destroy',$g) }}" style="display:inline">@csrf @method('DELETE')<button class="btn btn-sm btn-danger" onclick="return confirm('Confirmar?')">Excluir</button></form>
+        @endif
+      </td>
+    </tr>
+    @empty
+      <tr><td colspan="7">Nenhuma guia encontrada.</td></tr>
+    @endforelse
+  </tbody>
+</table>
+
+{{ $guias->links() }}
+
+@endsection
+EOF
+
+cat > "$ROOT/resources/views/guias/create.blade.php" <<'EOF'
+@extends('layouts.app')
+@section('content')
+<h4>Nova Guia</h4>
+<form method="POST" action="{{ route('guias.store') }}" enctype="multipart/form-data">
+  @csrf
+  <div class="mb-3">
+    <label class="form-label">Nome do paciente</label>
+    <input type="text" name="nome_paciente" class="form-control" value="{{ old('nome_paciente') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Número de matrícula</label>
+    <input type="text" name="numero_matricula" class="form-control" value="{{ old('numero_matricula') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Número da guia</label>
+    <input type="text" name="numero_guia" class="form-control" value="{{ old('numero_guia') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Convênio</label>
+    <input type="text" name="convenio" class="form-control" value="{{ old('convenio') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Procedimento</label>
+    <input type="text" name="procedimento" class="form-control" value="{{ old('procedimento') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Médico solicitante</label>
+    <input type="text" name="medico_solicitante" class="form-control" value="{{ old('medico_solicitante') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Data de criação</label>
+    <input type="date" name="data_criacao" class="form-control" value="{{ old('data_criacao', date('Y-m-d')) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Data de validade (até 60 dias)</label>
+    <input type="date" name="data_validade" class="form-control" value="{{ old('data_validade') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Status</label>
+    <select name="status" class="form-select">
+      <option value="pendente">Pendente</option>
+      <option value="aprovada">Aprovada</option>
+      <option value="negada">Negada</option>
+    </select>
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Arquivo (JPG/PNG)</label>
+    <input type="file" name="arquivo" class="form-control">
+  </div>
+  <button class="btn btn-primary">Salvar</button>
+  <a href="{{ route('guias.index') }}" class="btn btn-secondary">Cancelar</a>
+</form>
+@endsection
+EOF
+
+cat > "$ROOT/resources/views/guias/edit.blade.php" <<'EOF'
+@extends('layouts.app')
+@section('content')
+<h4>Editar Guia</h4>
+<form method="POST" action="{{ route('guias.update',$guia) }}" enctype="multipart/form-data">
+  @csrf @method('PUT')
+  <div class="mb-3">
+    <label class="form-label">Nome do paciente</label>
+    <input type="text" name="nome_paciente" class="form-control" value="{{ old('nome_paciente', $guia->nome_paciente) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Número de matrícula</label>
+    <input type="text" name="numero_matricula" class="form-control" value="{{ old('numero_matricula', $guia->numero_matricula) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Número da guia</label>
+    <input type="text" name="numero_guia" class="form-control" value="{{ old('numero_guia', $guia->numero_guia) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Convênio</label>
+    <input type="text" name="convenio" class="form-control" value="{{ old('convenio', $guia->convenio) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Procedimento</label>
+    <input type="text" name="procedimento" class="form-control" value="{{ old('procedimento', $guia->procedimento) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Médico solicitante</label>
+    <input type="text" name="medico_solicitante" class="form-control" value="{{ old('medico_solicitante', $guia->medico_solicitante) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Data de criação</label>
+    <input type="date" name="data_criacao" class="form-control" value="{{ old('data_criacao', $guia->data_criacao) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Data de validade (até 60 dias)</label>
+    <input type="date" name="data_validade" class="form-control" value="{{ old('data_validade', $guia->data_validade) }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Status</label>
+    <select name="status" class="form-select">
+      <option value="pendente" {{ $guia->status=='pendente' ? 'selected' : '' }}>Pendente</option>
+      <option value="aprovada" {{ $guia->status=='aprovada' ? 'selected' : '' }}>Aprovada</option>
+      <option value="negada" {{ $guia->status=='negada' ? 'selected' : '' }}>Negada</option>
+    </select>
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Arquivo (JPG/PNG)</label>
+    <input type="file" name="arquivo" class="form-control">
+    @if($guia->arquivo_path)
+      <a href="{{ asset('storage/'.$guia->arquivo_path) }}" target="_blank" class="btn btn-link">Ver arquivo atual</a>
+    @endif
+  </div>
+  <button class="btn btn-primary">Atualizar</button>
+  <a href="{{ route('guias.index') }}" class="btn btn-secondary">Cancelar</a>
+</form>
+@endsection
+EOF
+
+cat > "$ROOT/resources/views/guias/show.blade.php" <<'EOF'
+@extends('layouts.app')
+@section('content')
+<h4>Guia {{ $guia->numero_guia }}</h4>
+<table class="table table-borderless">
+  <tr><th>Paciente</th><td>{{ $guia->nome_paciente }}</td></tr>
+  <tr><th>Matrícula</th><td>{{ $guia->numero_matricula }}</td></tr>
+  <tr><th>Convênio</th><td>{{ $guia->convenio }}</td></tr>
+  <tr><th>Procedimento</th><td>{{ $guia->procedimento }}</td></tr>
+  <tr><th>Médico</th><td>{{ $guia->medico_solicitante }}</td></tr>
+  <tr><th>Criação</th><td>{{ \Carbon\Carbon::parse($guia->data_criacao)->format('d/m/Y') }}</td></tr>
+  <tr><th>Validade</th><td>{{ \Carbon\Carbon::parse($guia->data_validade)->format('d/m/Y') }}</td></tr>
+  <tr><th>Status</th><td class="text-capitalize">{{ $guia->status }}</td></tr>
+</table>
+
+@if($guia->arquivo_path)
+  <div class="mb-3">
+    <img src="{{ asset('storage/'.$guia->arquivo_path) }}" class="img-fluid" alt="Arquivo da guia">
+  </div>
+  <a href="{{ route('guias.print', $guia) }}" target="_blank" class="btn btn-secondary">Abrir versão para impressão</a>
+@endif
+
+<a href="{{ route('guias.index') }}" class="btn btn-link">Voltar</a>
+@endsection
+EOF
+
+cat > "$ROOT/resources/views/guias/print.blade.php" <<'EOF'
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Imprimir Guia {{ $guia->numero_guia }}</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    .header { text-align: center; margin-bottom: 20px; }
+    .data { margin-bottom: 10px; }
+    @media print {
+      button { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h2>Guia Médica</h2>
+    <p>Nº {{ $guia->numero_guia }}</p>
+  </div>
+
+  <div class="data">
+    <strong>Paciente:</strong> {{ $guia->nome_paciente }}<br>
+    <strong>Matrícula:</strong> {{ $guia->numero_matricula }}<br>
+    <strong>Convênio:</strong> {{ $guia->convenio }}<br>
+    <strong>Procedimento:</strong> {{ $guia->procedimento }}<br>
+    <strong>Médico:</strong> {{ $guia->medico_solicitante }}<br>
+    <strong>Validade:</strong> {{ \Carbon\Carbon::parse($guia->data_validade)->format('d/m/Y') }}<br>
+    <strong>Status:</strong> {{ $guia->status }}
+  </div>
+
+  @if($guia->arquivo_path)
+    <div style="margin-top:20px;">
+      <img src="{{ asset('storage/'.$guia->arquivo_path) }}" style="max-width:100%;height:auto">
+    </div>
+  @endif
+
+  <div style="margin-top:20px;">
+    <button onclick="window.print()">Imprimir</button>
+  </div>
+</body>
+</html>
+EOF
+
+cat > "$ROOT/resources/views/auth/login.blade.php" <<'EOF'
+@extends('layouts.app')
+@section('content')
+<h4>Login</h4>
+<form method="POST" action="{{ route('login.post') }}">
+  @csrf
+  <div class="mb-3">
+    <label class="form-label">Email</label>
+    <input type="email" name="email" class="form-control" value="{{ old('email') }}">
+  </div>
+  <div class="mb-3">
+    <label class="form-label">Senha</label>
+    <input type="password" name="password" class="form-control">
+  </div>
+  <button class="btn btn-primary">Entrar</button>
+  <a href="{{ route('guias.index') }}" class="btn btn-link">Voltar</a>
+</form>
+@endsection
+EOF
+
+# kernel instructions and license
+cat > "$ROOT/Kernel_instructions.txt" <<'EOF'
+Abra app/Http/Kernel.php e, dentro do array $routeMiddleware, adicione a linha:
+'simple.auth' => \App\Http\Middleware\SimpleAuth::class,
+EOF
+
+cat > "$ROOT/LICENSE" <<'EOF'
+MIT License
+
+(c) 2025
+EOF
+
+# create zip in parent folder
+cd "$(pwd)"
+if [ -f "$ZIPNAME" ]; then rm "$ZIPNAME"; fi
+zip -r "$ZIPNAME" "$ROOT" >/dev/null
+
+echo "Created $ZIPNAME in $(pwd)"
